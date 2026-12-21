@@ -44,7 +44,8 @@ Runs on `http://localhost:8080`.
 ### Frontend
 ```bash
 cd frontend
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 Runs on `http://localhost:5173`.
+
