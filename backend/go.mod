@@ -7,3 +7,4 @@ require (
 	github.com/go-chi/cors v1.2.1
 	modernc.org/sqlite v1.34.4
 )
+
