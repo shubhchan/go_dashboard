@@ -42,9 +42,10 @@ func main() {
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins: origins,
-		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders: []string{"Accept", "Authorization", "Content-Type"},
+		AllowedOrigins:   origins,
+		AllowCredentials: true,
+		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type"},
 	}))
 
 	r.Route("/api", func(r chi.Router) {
@@ -55,6 +56,7 @@ func main() {
 		r.Post("/auth/register", api.Register)
 		r.Get("/auth/me", api.Me)
 		r.Post("/auth/logout", api.Logout)
+		r.Post("/auth/device", api.Device)
 
 		// Analytics & Calmly features
 		r.Get("/stats", api.GetStats)

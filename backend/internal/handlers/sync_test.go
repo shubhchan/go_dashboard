@@ -68,6 +68,47 @@ func TestSyncPostgres(t *testing.T) {
 		}
 		return resp.Changes
 	}
+	t.Run("remembered device", func(t *testing.T) {
+		device := func(action, handle, token string, cookie *http.Cookie, code int) *httptest.ResponseRecorder {
+			t.Helper()
+			body, _ := json.Marshal(record{"action": action, "handle": handle})
+			r := httptest.NewRequest("POST", "https://sync.example.org/api/auth/device", bytes.NewReader(body))
+			if token != "" {
+				r.Header.Set("Authorization", "Bearer "+token)
+			}
+			if cookie != nil {
+				r.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			api.Device(w, r)
+			if w.Code != code {
+				t.Fatalf("%s returned %d", action, w.Code)
+			}
+			return w
+		}
+		device("remember", "", "", nil, 401)
+		response := device("remember", "", a, nil, 200)
+		var result struct{ Handle string }
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		cookies := response.Result().Cookies()
+		if len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].Path != "/api/auth/device" {
+			t.Fatal("expected a scoped, secure device cookie")
+		}
+		cookie := cookies[0]
+		device("resume", result.Handle, "", nil, 401)
+		device("resume", newToken(), "", cookie, 401)
+		resumed := device("resume", result.Handle, "", cookie, 200)
+		var auth models.AuthResponse
+		if err := json.Unmarshal(resumed.Body.Bytes(), &auth); err != nil || auth.User.ID != first.User.ID {
+			t.Fatal("wrong resumed account")
+		}
+		forgotten := device("forget", result.Handle, "", cookie, 200)
+		if forgotten.Result().Cookies()[0].MaxAge >= 0 {
+			t.Fatal("expected cookie deletion")
+		}
+	})
 	call(api.PullChanges, "", nil, 401)
 	req := syncRequest{db.AppVersion, 1, map[string]changes{}}
 	for name, cols := range db.Tables {
