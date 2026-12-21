@@ -44,7 +44,7 @@ func TestSyncPostgres(t *testing.T) {
 		}
 		return w.Body.Bytes()
 	}
-	signup := func() string {
+	signup := func() models.AuthResponse {
 		var resp models.AuthResponse
 		if err := json.Unmarshal(call(api.Register, "", record{"name": "test", "email": newToken() + "@example.invalid", "password": newToken()}, 201), &resp); err != nil {
 			t.Fatal(err)
@@ -54,9 +54,13 @@ func TestSyncPostgres(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		return resp.Token
+		return resp
 	}
-	a, b := signup(), signup()
+	first, second := signup(), signup()
+	a, b := first.Token, second.Token
+	if first.User.ID == "" || second.User.ID == "" || first.User.ID == second.User.ID {
+		t.Fatal("expected distinct user IDs")
+	}
 	pull := func(token string) map[string]changes {
 		var resp struct{ Changes map[string]changes }
 		if err := json.Unmarshal(call(api.PullChanges, token, nil, 200), &resp); err != nil {
@@ -79,6 +83,10 @@ func TestSyncPostgres(t *testing.T) {
 	req.Changes["user_settings"].Updated[0]["value"] = `{"pinHash":"private"}`
 	call(api.PushChanges, a, req, 400)
 	req.Changes["user_settings"].Updated[0]["value"] = "{}"
+	journal := req.Changes["journal_entries"].Updated[0]
+	journal["user_id"] = second.User.ID
+	call(api.PushChanges, a, req, 400)
+	delete(journal, "user_id")
 	call(api.PushChanges, a, req, 200)
 	call(api.PushChanges, a, req, 409)
 	own, other := pull(a), pull(b)
@@ -97,7 +105,21 @@ func TestSyncPostgres(t *testing.T) {
 			t.Fatal("other account received data")
 		}
 	}
+	journal["title"] = "second journal"
 	call(api.PushChanges, b, req, 200)
+	for table := range db.Tables {
+		id := req.Changes[table].Updated[0]["id"]
+		for _, owner := range []string{first.User.ID, second.User.ID} {
+			var count int
+			err := conn.QueryRow("SELECT count(*) FROM calmly_sync."+table+" WHERE user_id=$1 AND id=$2 AND NOT deleted", owner, id).Scan(&count)
+			if err != nil || count != 1 {
+				t.Fatalf("%s: expected one row per owner, got %d, error %v", table, count, err)
+			}
+		}
+	}
+	if pull(a)["journal_entries"].Updated[0]["title"] != "sample" || pull(b)["journal_entries"].Updated[0]["title"] != "second journal" {
+		t.Fatal("same record ID mixed journal content across users")
+	}
 	call(api.PushChanges, a, syncRequest{4, 2, map[string]changes{"journal_entries": {Deleted: []string{"common"}}}}, 200)
 	if len(pull(a)["journal_entries"].Deleted) != 1 || len(pull(b)["journal_entries"].Updated) != 1 {
 		t.Fatal("delete isolation")
