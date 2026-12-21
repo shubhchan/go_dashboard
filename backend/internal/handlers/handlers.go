@@ -38,10 +38,10 @@ func (a *API) currentUser(r *http.Request) (*models.User, error) {
 	}
 	var u models.User
 	err := a.DB.QueryRowContext(r.Context(), `
-		SELECT u.id, u.name, u.email, u.role, u.created_at, u.last_active
+		SELECT u.id, u.name, u.email, u.role, u.created_at::text, u.last_active::text
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
-		WHERE s.token = ?
+		WHERE s.token = $1
 	`, token).Scan(&u.ID, &u.Name, &u.Email, &u.Role, &u.CreatedAt, &u.LastActive)
 	if err != nil {
 		return nil, err
@@ -52,6 +52,7 @@ func (a *API) currentUser(r *http.Request) (*models.User, error) {
 func (a *API) Health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
+		"db":     "postgres",
 		"time":   time.Now().UTC().Format(time.RFC3339),
 	})
 }
@@ -65,8 +66,8 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 
 	var u models.User
 	err := a.DB.QueryRowContext(r.Context(), `
-		SELECT id, name, email, role, password_hash, created_at, last_active
-		FROM users WHERE lower(email) = lower(?)
+		SELECT id, name, email, role, password_hash, created_at::text, last_active::text
+		FROM users WHERE lower(email) = lower($1)
 	`, strings.TrimSpace(req.Email)).Scan(&u.ID, &u.Name, &u.Email, &u.Role, &u.PasswordHash, &u.CreatedAt, &u.LastActive)
 	if err != nil || u.PasswordHash != db.HashPassword(req.Password) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid email or password"})
@@ -74,9 +75,9 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token := newToken()
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, _ = a.DB.ExecContext(r.Context(), "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", token, u.ID, now)
-	_, _ = a.DB.ExecContext(r.Context(), "UPDATE users SET last_active = ? WHERE id = ?", now, u.ID)
+	now := time.Now().UTC()
+	_, _ = a.DB.ExecContext(r.Context(), "INSERT INTO sessions (token, user_id, created_at) VALUES ($1, $2, $3)", token, u.ID, now)
+	_, _ = a.DB.ExecContext(r.Context(), "UPDATE users SET last_active = $1 WHERE id = $2", now, u.ID)
 
 	writeJSON(w, http.StatusOK, models.AuthResponse{Token: token, User: u})
 }
@@ -92,17 +93,17 @@ func (a *API) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC()
 	u := models.User{
 		ID:         "u-" + newToken()[:8],
 		Name:       strings.TrimSpace(req.Name),
 		Email:      strings.ToLower(strings.TrimSpace(req.Email)),
 		Role:       "user",
-		CreatedAt:  now,
-		LastActive: now,
+		CreatedAt:  now.Format(time.RFC3339),
+		LastActive: now.Format(time.RFC3339),
 	}
 	if _, err := a.DB.ExecContext(r.Context(),
-		"INSERT INTO users (id, name, email, role, password_hash, created_at, last_active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO users (id, name, email, role, password_hash, created_at, last_active) VALUES ($1, $2, $3, $4, $5, $6, $7)",
 		u.ID, u.Name, u.Email, u.Role, db.HashPassword(req.Password), now, now,
 	); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "email already registered"})
@@ -110,7 +111,7 @@ func (a *API) Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token := newToken()
-	_, _ = a.DB.ExecContext(r.Context(), "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", token, u.ID, now)
+	_, _ = a.DB.ExecContext(r.Context(), "INSERT INTO sessions (token, user_id, created_at) VALUES ($1, $2, $3)", token, u.ID, now)
 	writeJSON(w, http.StatusCreated, models.AuthResponse{Token: token, User: u})
 }
 
@@ -127,7 +128,7 @@ func (a *API) Logout(w http.ResponseWriter, r *http.Request) {
 	auth := r.Header.Get("Authorization")
 	token := strings.TrimPrefix(auth, "Bearer ")
 	if token != "" && token != auth {
-		_, _ = a.DB.ExecContext(r.Context(), "DELETE FROM sessions WHERE token = ?", token)
+		_, _ = a.DB.ExecContext(r.Context(), "DELETE FROM sessions WHERE token = $1", token)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
 }
@@ -144,7 +145,7 @@ func (a *API) ListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := a.DB.QueryContext(r.Context(),
-		"SELECT id, name, email, role, created_at, last_active FROM users ORDER BY created_at DESC",
+		"SELECT id, name, email, role, created_at::text, last_active::text FROM users ORDER BY created_at DESC",
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -170,7 +171,7 @@ func (a *API) GetStats(w http.ResponseWriter, r *http.Request) {
 	stats.MoodDistribution = []models.MoodBucket{}
 
 	_ = a.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM users").Scan(&stats.TotalUsers)
-	_ = a.DB.QueryRowContext(r.Context(), "SELECT COUNT(*), COALESCE(AVG(mood_score), 0) FROM entries WHERE deleted = 0").Scan(&stats.TotalEntries, &stats.AvgMood)
+	_ = a.DB.QueryRowContext(r.Context(), "SELECT COUNT(*), COALESCE(AVG(mood_score), 0) FROM entries WHERE deleted = FALSE").Scan(&stats.TotalEntries, &stats.AvgMood)
 	_ = a.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM journals").Scan(&stats.TotalJournals)
 	_ = a.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM habits").Scan(&stats.TotalHabits)
 	_ = a.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM gratitude_logs").Scan(&stats.TotalGratitudes)
@@ -185,8 +186,8 @@ func (a *API) GetStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := a.DB.QueryContext(r.Context(), `
-		SELECT substr(updated_at, 1, 10) AS day, COUNT(*) AS cnt, AVG(mood_score) AS avg_mood
-		FROM entries WHERE deleted = 0
+		SELECT TO_CHAR(updated_at, 'YYYY-MM-DD') AS day, COUNT(*) AS cnt, AVG(mood_score) AS avg_mood
+		FROM entries WHERE deleted = FALSE
 		GROUP BY day ORDER BY day ASC LIMIT 30
 	`)
 	if err == nil {
@@ -200,7 +201,7 @@ func (a *API) GetStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mrows, err := a.DB.QueryContext(r.Context(), `
-		SELECT mood_score, COUNT(*) FROM entries WHERE deleted = 0
+		SELECT mood_score, COUNT(*) FROM entries WHERE deleted = FALSE
 		GROUP BY mood_score ORDER BY mood_score ASC
 	`)
 	if err == nil {
@@ -218,7 +219,7 @@ func (a *API) GetStats(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) ListJournals(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.DB.QueryContext(r.Context(),
-		"SELECT id, user_id, title, content, tags, created_at FROM journals ORDER BY created_at DESC",
+		"SELECT id, user_id, title, content, tags, created_at::text FROM journals ORDER BY created_at DESC",
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -237,7 +238,7 @@ func (a *API) ListJournals(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) ListHabits(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.DB.QueryContext(r.Context(),
-		"SELECT id, user_id, name, category, streak, completed_today, created_at FROM habits ORDER BY streak DESC",
+		"SELECT id, user_id, name, category, streak, completed_today, created_at::text FROM habits ORDER BY streak DESC",
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -247,9 +248,7 @@ func (a *API) ListHabits(w http.ResponseWriter, r *http.Request) {
 	items := []models.Habit{}
 	for rows.Next() {
 		var h models.Habit
-		var done int
-		if err := rows.Scan(&h.ID, &h.UserID, &h.Name, &h.Category, &h.Streak, &done, &h.CreatedAt); err == nil {
-			h.Completed = done != 0
+		if err := rows.Scan(&h.ID, &h.UserID, &h.Name, &h.Category, &h.Streak, &h.Completed, &h.CreatedAt); err == nil {
 			items = append(items, h)
 		}
 	}
@@ -258,7 +257,7 @@ func (a *API) ListHabits(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) ListGratitude(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.DB.QueryContext(r.Context(),
-		"SELECT id, user_id, prompt, text, created_at FROM gratitude_logs ORDER BY created_at DESC",
+		"SELECT id, user_id, prompt, text, created_at::text FROM gratitude_logs ORDER BY created_at DESC",
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -277,7 +276,7 @@ func (a *API) ListGratitude(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) ListCalmSessions(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.DB.QueryContext(r.Context(),
-		"SELECT id, user_id, kind, duration_minutes, created_at FROM calm_sessions ORDER BY created_at DESC LIMIT 30",
+		"SELECT id, user_id, kind, duration_minutes, created_at::text FROM calm_sessions ORDER BY created_at DESC LIMIT 30",
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -296,9 +295,12 @@ func (a *API) ListCalmSessions(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) SyncPull(w http.ResponseWriter, r *http.Request) {
 	since := r.URL.Query().Get("since")
+	if since == "" {
+		since = "1970-01-01T00:00:00Z"
+	}
 	rows, err := a.DB.QueryContext(r.Context(), `
-		SELECT id, user_id, mood_score, note, updated_at, deleted
-		FROM entries WHERE updated_at > ? ORDER BY updated_at ASC
+		SELECT id, user_id, mood_score, note, updated_at::text, deleted
+		FROM entries WHERE updated_at > $1::timestamptz ORDER BY updated_at ASC
 	`, since)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -309,12 +311,10 @@ func (a *API) SyncPull(w http.ResponseWriter, r *http.Request) {
 	entries := []models.Entry{}
 	for rows.Next() {
 		var e models.Entry
-		var deletedInt int
-		if err := rows.Scan(&e.ID, &e.UserID, &e.MoodScore, &e.Note, &e.UpdatedAt, &deletedInt); err != nil {
+		if err := rows.Scan(&e.ID, &e.UserID, &e.MoodScore, &e.Note, &e.UpdatedAt, &e.Deleted); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		e.Deleted = deletedInt != 0
 		entries = append(entries, e)
 	}
 
@@ -340,13 +340,13 @@ func (a *API) SyncPush(w http.ResponseWriter, r *http.Request) {
 
 	stmt, err := tx.PrepareContext(r.Context(), `
 		INSERT INTO entries (id, user_id, mood_score, note, updated_at, deleted)
-		VALUES (?, ?, ?, ?, ?, ?)
+		VALUES ($1, $2, $3, $4, $5::timestamptz, $6)
 		ON CONFLICT(id) DO UPDATE SET
-			mood_score = excluded.mood_score,
-			note = excluded.note,
-			updated_at = excluded.updated_at,
-			deleted = excluded.deleted
-		WHERE excluded.updated_at >= entries.updated_at
+			mood_score = EXCLUDED.mood_score,
+			note = EXCLUDED.note,
+			updated_at = EXCLUDED.updated_at,
+			deleted = EXCLUDED.deleted
+		WHERE EXCLUDED.updated_at >= entries.updated_at
 	`)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -363,11 +363,7 @@ func (a *API) SyncPush(w http.ResponseWriter, r *http.Request) {
 		if e.UpdatedAt == "" {
 			e.UpdatedAt = now
 		}
-		deletedInt := 0
-		if e.Deleted {
-			deletedInt = 1
-		}
-		if _, err := stmt.ExecContext(r.Context(), e.ID, e.UserID, e.MoodScore, e.Note, e.UpdatedAt, deletedInt); err != nil {
+		if _, err := stmt.ExecContext(r.Context(), e.ID, e.UserID, e.MoodScore, e.Note, e.UpdatedAt, e.Deleted); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}

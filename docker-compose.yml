@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: calmly_postgres
+    environment:
+      POSTGRES_USER: calmly
+      POSTGRES_PASSWORD: calmly_dev_password
+      POSTGRES_DB: calmly
+    ports:
+      - "5432:5432"
+    volumes:
+      - calmly_pgdata:/var/lib/postgresql/data
+
+volumes:
+  calmly_pgdata:

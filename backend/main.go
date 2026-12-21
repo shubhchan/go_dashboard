@@ -14,9 +14,9 @@ import (
 )
 
 func main() {
-	dbPath := os.Getenv("DB_PATH")
-	if dbPath == "" {
-		dbPath = "calmly.db"
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		databaseURL = "postgres://calmly:calmly_dev_password@localhost:5432/calmly?sslmode=disable"
 	}
 
 	port := os.Getenv("PORT")
@@ -24,7 +24,7 @@ func main() {
 		port = "8080"
 	}
 
-	conn, err := db.Open(dbPath)
+	conn, err := db.Open(databaseURL)
 	if err != nil {
 		log.Fatalf("database init failed: %v", err)
 	}
@@ -72,7 +72,7 @@ func main() {
 	})
 
 	addr := ":" + port
-	log.Printf("Go backend listening on http://localhost%s (db=%s)", addr, dbPath)
+	log.Printf("Go backend listening on http://localhost%s (postgres)", addr)
 	if err := http.ListenAndServe(addr, r); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
