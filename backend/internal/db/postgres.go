@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"time"
 
 	// Blank import registers the pgx driver with Go's standard database/sql package.
@@ -18,7 +19,7 @@ func HashPassword(password string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Open connects to PostgreSQL, migrates all Calmly tables, and seeds demo data if empty.
+// Open migrates without creating demo accounts unless explicitly requested.
 func Open(databaseURL string) (*sql.DB, error) {
 	conn, err := sql.Open("pgx", databaseURL)
 	if err != nil {
@@ -34,11 +35,17 @@ func Open(databaseURL string) (*sql.DB, error) {
 		conn.Close()
 		return nil, err
 	}
-	if err := seedIfEmpty(conn); err != nil {
+	if err := migrateSync(conn); err != nil {
 		conn.Close()
 		return nil, err
 	}
+	if os.Getenv("CALMLY_DEMO") == "1" {
+		if err := seedIfEmpty(conn); err != nil {
+			conn.Close()
+			return nil, err
+		}
 
+	}
 	return conn, nil
 }
 
